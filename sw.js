@@ -1,11 +1,21 @@
 /* Service worker - ONS OdontoTécnica
    Para forçar a atualização do app em todos os celulares, mude o nome da VERSAO. */
-const VERSAO = 'ons-v4-2026-12';
+const VERSAO = 'ons-v6-2026-12';
 const NUCLEO = ['./', './index.html', './ficha.html', './manifest.json', './icon-192x192.png', './icon-512x512.png', './icon-180x180.png', './icon-maskable-192x192.png', './icon-maskable-512x512.png'];
+/* Bibliotecas externas guardadas na instalação, para o app abrir também sem internet */
+const EXTERNOS = [
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2',
+  'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
+];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(VERSAO).then(c => Promise.all(NUCLEO.map(u => c.add(u).catch(() => null)))));
+  e.waitUntil(caches.open(VERSAO).then(c => Promise.all([
+    ...NUCLEO.map(u => c.add(u).catch(() => null)),
+    ...EXTERNOS.map(u => fetch(u, { mode: 'no-cors' }).then(r => c.put(u, r)).catch(() => null))
+  ])));
 });
 
 self.addEventListener('activate', e => {
@@ -22,14 +32,15 @@ self.addEventListener('fetch', e => {
   const u = new URL(r.url);
   if (u.hostname.endsWith('supabase.co')) return; /* dados online: sempre direto */
 
-  /* Página principal: tenta a internet primeiro (pega a versão nova); sem internet usa a cópia */
-  if (r.mode === 'navigate' || u.pathname.endsWith('/index.html')) {
+  /* Páginas (app e ficha do QR): tenta a internet primeiro; sem internet usa a cópia guardada */
+  if (r.mode === 'navigate') {
+    const ficha = u.pathname.endsWith('/ficha.html');
     e.respondWith(
       fetch(r).then(res => {
-        const cp = res.clone();
-        caches.open(VERSAO).then(c => c.put(r, cp));
+        if (res.ok) { const cp = res.clone(); caches.open(VERSAO).then(c => c.put(r, cp)); }
         return res;
-      }).catch(() => caches.match(r).then(m => m || caches.match('./index.html')))
+      }).catch(() => caches.match(r, { ignoreSearch: true }).then(m =>
+        m || caches.match(ficha ? './ficha.html' : './index.html')))
     );
     return;
   }

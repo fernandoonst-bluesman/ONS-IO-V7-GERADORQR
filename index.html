@@ -2904,7 +2904,7 @@ panel.addEventListener('click',e=>{
   else if(a==='delit'){const it=M.secoes[si].itens;if(it.length>1)it.splice(ii,1);else it[0]={d:'',q:1,v:0};secoes();rasc();}
   else if(a==='salvar'){if(!valido())return;gravar();mostrarNotificacao('Lista '+M.numero+' salva!');}
   else if(a==='orc'){if(!valido())return;const t=tG(M);if(!t){mostrarNotificacao('Lista sem valores','erro');return;}gravar();const nome='Materiais utilizados — '+M.numero+(M.servico?' ('+M.servico+')':'');const x=orcListaPecas.find(p=>p.nome===nome);if(x)x.valor=t;else orcListaPecas.push({nome,valor:t,quantidade:1});document.querySelector('[data-tela="orcamento"]').click();orcRenderTabelaPecas();orcAtualizarTotais();mostrarNotificacao('Lista incluída no orçamento (uma linha)');}
-  else if(a==='fat'){if(!valido())return;if(!M.osId){mostrarNotificacao('Vincule a lista a uma OS primeiro','erro');return;}if(!tG(M)){mostrarNotificacao('Lista sem valores','erro');return;}gravar();if(faturas.some(f=>String(f.osId)===String(M.osId))&&!confirm('Já existe fatura para esta OS. Continuar mesmo assim?'))return;document.querySelector('[data-tela="faturamento"]').click();$('faturamento-os-select').value=M.osId;carregarDadosOSFaturamento();fatMat(M.id);mostrarNotificacao('Lista incluída na fatura. Confira e salve.');}
+  else if(a==='fat'){if(!valido())return;if(!tG(M)){mostrarNotificacao('Lista sem valores','erro');return;}gravar();window.ONS.faturarComLista(M.id);}
   else if(a==='pdf'){if(!valido())return;mostrarNotificacao('Gerando PDF...','info');pdfDeHTML(doc(M),'Materiais_'+M.numero+'.pdf');}
   else if(a==='imprimir'){if(!valido())return;imprimirHTMLSeguro(pagina(M),'Materiais_'+M.numero+'.pdf');}
   else if(a==='zap'){if(!valido())return;const tel=String(M.telefone).replace(/\D/g,'');if(!tel){mostrarNotificacao('Informe o telefone!','erro');return;}
@@ -3246,6 +3246,602 @@ const bar=document.createElement('nav');bar.className='tabbar';
 document.body.append(bar);
 document.addEventListener('click',e=>{if(app.classList.contains('menu-aberto')&&!nav.contains(e.target)&&!m.contains(e.target))app.classList.remove('menu-aberto');});
 })();
+</script>
+<script>
+/* ===== ONS: cadastro único de clientes (editável em todas as abas), Fatura por cliente/materiais e PDF sem corte ===== */
+(function(){
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+const digits=s=>String(s||'').replace(/\D/g,'');
+const same=(a,b)=>String(a)===String(b);
+const money=v=>formatMoney(+v||0);
+const nota=(m,t)=>mostrarNotificacao(m,t);
+const cliById=id=>clientes.find(c=>same(c.id,id));
+const ONS=window.ONS=window.ONS||{};
+
+const st=document.createElement('style');
+st.textContent=`
+.ons-tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.ons-ov{position:fixed;inset:0;background:rgba(8,20,60,.65);z-index:2000;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:14px}
+.ons-md{background:#fff;border-radius:12px;max-width:780px;width:100%;padding:18px;margin:auto;border:2px solid var(--azul)}
+.ons-md h3{color:var(--azul);margin-bottom:12px;font-size:1.05rem}
+.ons-eq{border:1px solid var(--cinza-borda);border-radius:8px;padding:10px;margin-bottom:10px;background:#f8f9fc;position:relative}
+.ons-eqg{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.ons-info{background:#f0f4f8;border:1px solid var(--cinza-borda);border-radius:8px;padding:10px 12px;margin-top:10px;font-size:.85rem;line-height:1.55}
+.ons-banner{background:#fff8e1;border:1px solid var(--ouro);border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:.82rem;font-weight:600;color:#6b4e00;display:none}
+.ons-chk{display:flex;gap:10px;align-items:center;cursor:pointer;padding:6px 0;font-size:.88rem}
+.ons-chk input{width:19px;height:19px;flex:none}
+#fat-materiais{display:none!important}
+#preview-documento{overflow-x:auto}
+.fat-sum{background:var(--azul);color:#fff;border:2px solid var(--ouro);border-radius:8px;padding:10px 14px;display:flex;justify-content:space-between;font-weight:700;margin-top:10px}
+.fat-sum b{color:var(--ouro)}
+`;
+document.head.appendChild(st);
+
+/* ================= SINCRONIZAR LISTAS DE CLIENTES EM TODAS AS ABAS ================= */
+function syncSelect(id,label){
+  const s=$(id);if(!s)return;const cur=s.value;
+  const ph=[...s.options].filter(o=>!/^\d+$/.test(o.value)).map(o=>o.outerHTML).join('');
+  s.innerHTML=ph+clientes.map(c=>'<option value="'+c.id+'">'+esc(label(c))+'</option>').join('');
+  if([...s.options].some(o=>o.value===cur))s.value=cur;
+}
+function syncAll(){
+  syncSelect('os-cliente',c=>c.nome);
+  syncSelect('laudo-select-cliente',c=>c.nome+' — '+(c.telefone||''));
+  syncSelect('mat-cli',c=>c.nome);
+  syncSelect('et-cli',c=>c.nome);
+  syncSelect('orc-cli-pick',c=>c.nome+' — '+(c.telefone||''));
+  syncSelect('eqcli-sel',c=>c.nome);
+}
+ONS.refresh=function(){
+  try{carregarListaClientes();}catch(e){}
+  try{atualizarListaEquipamentosCliente();}catch(e){}
+  syncAll();EQT.render();FATUI.refresh();
+  try{atualizarDashboard();}catch(e){}
+};
+/* depois de salvar no editor: atualiza os campos já preenchidos nas outras abas */
+ONS.depoisDeSalvar=function(id){
+  ONS.refresh();
+  const ev=()=>new Event('change',{bubbles:true});
+  if(same($('laudo-select-cliente')?.value,id)){try{laudoPreencherCliente();const c=cliById(id);$('laudo-cliente-documento').value=c.documento||'';}catch(e){}}
+  if(same($('os-cliente')?.value,id)){const se=$('os-equipamento-select'),v=se&&se.value;$('os-cliente').dispatchEvent(ev());if(se&&v&&[...se.options].some(o=>o.value===v))se.value=v;}
+  if(same($('mat-cli')?.value,id))$('mat-cli').dispatchEvent(ev());
+  if(same($('et-cli')?.value,id))$('et-cli').dispatchEvent(ev());
+  if(same($('orc-cli-pick')?.value,id))$('orc-cli-pick').dispatchEvent(ev());
+};
+
+/* ================= EDITOR DE CADASTRO (abre em qualquer aba) ================= */
+ONS.abrirCadastro=function(id,cb){
+  const orig=id?cliById(id):null;
+  if(id&&!orig){nota('Cliente não encontrado','erro');return;}
+  const c=orig?JSON.parse(JSON.stringify(orig)):{nome:'',telefone:'',email:'',endereco:'',documento:'',equipamentos:[]};
+  if(!c.equipamentos)c.equipamentos=[];
+  const ov=document.createElement('div');ov.className='ons-ov';
+  const eqHtml=(e,i)=>'<div class="ons-eq" data-o="'+i+'"><div class="ons-eqg">'
+    +'<input class="input" data-k="nome" list="listaEquip" placeholder="Equipamento *" value="'+esc(e.nome)+'">'
+    +'<input class="input" data-k="fabricante" placeholder="Fabricante" value="'+esc(e.fabricante)+'">'
+    +'<input class="input" data-k="modelo" placeholder="Modelo" value="'+esc(e.modelo)+'">'
+    +'<input class="input" data-k="numeroSerie" placeholder="Nº de série" value="'+esc(e.numeroSerie)+'">'
+    +'<input class="input" data-k="voltagem" placeholder="Voltagem" value="'+esc(e.voltagem)+'">'
+    +'<button type="button" class="btn btn-danger btn-sm" data-x="del"><i class="fas fa-trash"></i> Remover</button></div></div>';
+  ov.innerHTML='<div class="ons-md"><h3><i class="fas fa-user-pen"></i> '+(orig?'Editar cadastro':'Novo cliente')+'</h3>'
+   +'<div class="form-grid"><div class="form-group"><label>Nome / Clínica *</label><input class="input" id="ce-nome" value="'+esc(c.nome)+'"></div>'
+   +'<div class="form-group"><label>Telefone *</label><input class="input" id="ce-tel" value="'+esc(c.telefone)+'"></div>'
+   +'<div class="form-group"><label>E-mail</label><input class="input" id="ce-email" value="'+esc(c.email)+'"></div>'
+   +'<div class="form-group"><label>CNPJ / CPF</label><input class="input" id="ce-doc" value="'+esc(c.documento)+'"></div></div>'
+   +'<div class="form-group" style="margin-top:8px"><label>Endereço</label><input class="input" id="ce-end" value="'+esc(c.endereco)+'"></div>'
+   +'<div class="section-title" style="margin:16px 0 8px"><i class="fas fa-tools"></i> Equipamentos</div><div id="ce-eqs">'+c.equipamentos.map(eqHtml).join('')+'</div>'
+   +'<div class="btn-row" style="margin-top:6px"><button type="button" class="btn btn-outline btn-sm" id="ce-add"><i class="fas fa-plus"></i> Adicionar equipamento</button></div>'
+   +'<div class="btn-row" style="margin-top:16px;justify-content:flex-end"><button type="button" class="btn btn-outline" id="ce-cancel">Cancelar</button><button type="button" class="btn btn-success" id="ce-save"><i class="fas fa-save"></i> Salvar</button></div></div>';
+  document.body.appendChild(ov);
+  const fecha=()=>ov.remove();
+  ov.addEventListener('click',e=>{
+    if(e.target.closest('#ce-cancel'))fecha();
+    if(e.target.closest('[data-x="del"]')){e.target.closest('.ons-eq').remove();}
+    if(e.target.closest('#ce-add')){$('ce-eqs').insertAdjacentHTML('beforeend',eqHtml({},''));$('ce-eqs').lastElementChild.querySelector('input').focus();}
+    if(e.target.closest('#ce-save')){
+      const nome=$('ce-nome').value.trim(),tel=$('ce-tel').value.trim();
+      if(!nome||!tel){nota('Nome e telefone são obrigatórios!','erro');return;}
+      const eqs=[...ov.querySelectorAll('.ons-eq')].map(r=>{
+        const v={};r.querySelectorAll('[data-k]').forEach(i=>v[i.dataset.k]=i.value.trim());
+        const o=r.dataset.o!==''&&c.equipamentos[+r.dataset.o]?c.equipamentos[+r.dataset.o]:{data:new Date().toISOString()};
+        return Object.assign({},o,v);
+      }).filter(e=>e.nome||e.modelo||e.numeroSerie).map(e=>{if(!e.nome)e.nome=((e.fabricante||'')+' '+(e.modelo||'')).trim()||'Equipamento';return e;});
+      let alvo=orig;
+      if(!alvo){alvo={id:Date.now(),data:new Date().toISOString(),equipamentos:[]};clientes.push(alvo);}
+      Object.assign(alvo,{nome,telefone:tel,email:$('ce-email').value.trim(),documento:$('ce-doc').value.trim(),endereco:$('ce-end').value.trim(),equipamentos:eqs,atualizado:new Date().toISOString()});
+      salvarClientes();fecha();ONS.depoisDeSalvar(alvo.id);
+      nota(orig?'Cadastro atualizado!':'Cliente cadastrado!');
+      if(cb)cb(alvo.id);
+    }
+  });
+  setTimeout(()=>{const n=$('ce-nome');if(n)n.focus();},50);
+};
+
+/* botões "Editar cadastro / Novo cliente" ao lado de cada seleção de cliente */
+function addTools(selId,upd){
+  const s=$(selId);if(!s||s.dataset.onsTools)return;s.dataset.onsTools='1';
+  const d=document.createElement('div');d.className='ons-tools';
+  d.innerHTML='<button type="button" class="btn btn-outline btn-sm" data-o="edit"><i class="fas fa-pen"></i> Editar cadastro</button>'
+    +'<button type="button" class="btn btn-outline btn-sm" data-o="new"><i class="fas fa-user-plus"></i> Novo cliente</button>'
+    +(upd?'<button type="button" class="btn btn-gold btn-sm" data-o="upd"><i class="fas fa-floppy-disk"></i> Atualizar cadastro com estes dados</button>':'');
+  s.insertAdjacentElement('afterend',d);
+  d.addEventListener('click',e=>{
+    const b=e.target.closest('[data-o]');if(!b)return;
+    if(b.dataset.o==='edit'){if(!s.value){nota('Selecione um cliente primeiro','erro');return;}ONS.abrirCadastro(s.value);}
+    else if(b.dataset.o==='new')ONS.abrirCadastro(null,id=>{s.value=id;s.dispatchEvent(new Event('change',{bubbles:true}));});
+    else if(b.dataset.o==='upd'){
+      const c=cliById(s.value);if(!c){nota('Selecione um cliente cadastrado primeiro','erro');return;}
+      if(upd(c)===false)return;
+      salvarClientes();ONS.refresh();nota('Cadastro de '+c.nome+' atualizado!');
+    }
+  });
+}
+const val=id=>($(id)||{}).value||'';
+
+/* ================= ABA CLIENTES: editar sem duplicar + equipamentos editáveis ================= */
+let editId=null,eqEdit=null;
+(function(){
+  const sec=$('clientes');
+  sec.querySelector('.form-grid').insertAdjacentHTML('beforebegin','<div class="ons-banner" id="cli-modo"></div>');
+  sec.querySelector('.form-grid').insertAdjacentHTML('beforeend','<div class="form-group"><label>CNPJ / CPF</label><input type="text" id="cliente-documento" class="input" placeholder="CNPJ ou CPF (opcional)"></div>');
+  $('equip-pre-carregado').insertAdjacentHTML('afterend','<input type="text" id="equip-nome-livre" class="input" list="listaEquip" placeholder="ou digite o nome" style="flex:2 1 150px;">');
+  sec.querySelector('#secao-equipamentos-cliente .section-title').insertAdjacentHTML('beforeend','<span id="cli-eq-nome" style="font-weight:600;color:var(--azul-claro)"></span>');
+  $('lista-clientes').insertAdjacentHTML('beforebegin','<input id="cli-busca" class="input" placeholder="Pesquisar cliente (nome, telefone)..." style="margin-bottom:10px">');
+})();
+function modoForm(){
+  const b=document.querySelector('#clientes [onclick="salvarCliente()"]'),l=document.querySelector('#clientes [onclick="limparFormCliente()"]'),bn=$('cli-modo');
+  if(b)b.innerHTML=editId?'<i class="fas fa-save"></i> Salvar alterações':'<i class="fas fa-save"></i> Salvar Cliente';
+  if(l)l.innerHTML=editId?'<i class="fas fa-xmark"></i> Cancelar edição':'<i class="fas fa-eraser"></i> Limpar';
+  const c=editId?cliById(editId):null;
+  bn.style.display=c?'block':'none';bn.textContent=c?'Editando o cadastro de: '+c.nome+' (os equipamentos e o histórico são mantidos)':'';
+}
+function limpaEquipForm(){
+  ['equip-pre-carregado','equip-nome-livre','equip-fabricante','equip-modelo','equip-numero-serie','equip-voltagem'].forEach(i=>{const e=$(i);if(e)e.value='';});
+  eqEdit=null;const ba=document.querySelector('#secao-equipamentos-cliente [onclick="adicionarEquipamentoCliente()"]');if(ba)ba.innerHTML='<i class="fas fa-plus"></i> Adicionar';
+}
+window.limparFormCliente=function(){
+  ['cliente-nome','cliente-telefone','cliente-email','cliente-endereco','cliente-documento'].forEach(i=>{const e=$(i);if(e)e.value='';});
+  $('secao-equipamentos-cliente').style.display='none';clienteSelecionadoId=null;editId=null;limpaEquipForm();modoForm();
+};
+window.salvarCliente=function(){
+  const nome=val('cliente-nome').trim(),tel=val('cliente-telefone').trim();
+  if(!nome||!tel){nota('Nome e telefone obrigatórios!','erro');return;}
+  const campos={nome,telefone:tel,email:val('cliente-email').trim(),endereco:val('cliente-endereco').trim(),documento:val('cliente-documento').trim()};
+  if(editId){
+    const c=cliById(editId);if(!c){editId=null;modoForm();nota('Cliente não encontrado','erro');return;}
+    Object.assign(c,campos,{atualizado:new Date().toISOString()});salvarClientes();clienteSelecionadoId=c.id;
+    $('secao-equipamentos-cliente').style.display='block';atualizarListaEquipamentosCliente();modoForm();
+    ONS.depoisDeSalvar(c.id);nota('Alterações salvas!');return;
+  }
+  const dup=clientes.find(c=>norm(c.nome)===norm(nome)||(digits(tel).length>=8&&digits(c.telefone)===digits(tel)));
+  if(dup&&!confirm('Já existe um cliente parecido: "'+dup.nome+'".\nPara não duplicar, use "Editar" na lista.\n\nCadastrar mesmo assim como um novo cliente?'))return;
+  const nc=Object.assign({id:Date.now(),data:new Date().toISOString(),equipamentos:[]},campos);
+  clientes.push(nc);salvarClientes();nota('Cliente salvo! Agora adicione os equipamentos.');
+  ['cliente-nome','cliente-telefone','cliente-email','cliente-endereco','cliente-documento'].forEach(i=>$(i).value='');
+  clienteSelecionadoId=nc.id;$('secao-equipamentos-cliente').style.display='block';atualizarListaEquipamentosCliente();ONS.depoisDeSalvar(nc.id);
+};
+window.editarCliente=function(id){
+  const c=cliById(id);if(!c)return;
+  editId=c.id;clienteSelecionadoId=c.id;limpaEquipForm();
+  $('cliente-nome').value=c.nome||'';$('cliente-telefone').value=c.telefone||'';$('cliente-email').value=c.email||'';
+  $('cliente-endereco').value=c.endereco||'';$('cliente-documento').value=c.documento||'';
+  $('secao-equipamentos-cliente').style.display='block';atualizarListaEquipamentosCliente();modoForm();
+  document.querySelector('[data-tela="clientes"]').click();setTimeout(()=>{modoForm();window.scrollTo({top:0,behavior:'smooth'});},50);
+  nota('Altere o que precisar e clique em Salvar alterações','info');
+};
+window.gerenciarEquipamentos=function(id){
+  editId=null;clienteSelecionadoId=id;limpaEquipForm();
+  const c=cliById(id);
+  ['cliente-nome','cliente-telefone','cliente-email','cliente-endereco','cliente-documento'].forEach(i=>$(i).value='');
+  $('secao-equipamentos-cliente').style.display='block';atualizarListaEquipamentosCliente();modoForm();
+  document.querySelector('[data-tela="clientes"]').click();
+  setTimeout(()=>$('secao-equipamentos-cliente').scrollIntoView({behavior:'smooth'}),80);
+  nota('Equipamentos de '+(c?c.nome:''),'info');
+};
+atualizarListaEquipamentosCliente=function(){
+  const cl=cliById(clienteSelecionadoId),tb=$('lista-equipamentos-cliente');if(!tb)return;
+  $('cli-eq-nome').textContent=cl?' — '+cl.nome:'';
+  if(!cl||!cl.equipamentos||!cl.equipamentos.length){tb.innerHTML='<tr><td colspan="6" style="text-align:center;padding:12px;color:#888">Nenhum equipamento cadastrado</td></tr>';return;}
+  tb.innerHTML=cl.equipamentos.map((e,i)=>'<tr><td>'+esc(e.nome)+'</td><td>'+esc(e.fabricante||'-')+'</td><td>'+esc(e.modelo||'-')+'</td><td>'+esc(e.numeroSerie||'-')+'</td><td>'+esc(e.voltagem||'-')+'</td><td style="white-space:nowrap"><button class="btn btn-outline btn-sm" onclick="editarEquipamentoCliente('+i+')" title="Editar"><i class="fas fa-pen"></i></button> <button class="btn btn-danger btn-sm" onclick="removerEquipamentoCliente('+i+')" title="Remover"><i class="fas fa-trash"></i></button></td></tr>').join('');
+};
+window.editarEquipamentoCliente=function(i){
+  const cl=cliById(clienteSelecionadoId),e=cl&&cl.equipamentos[i];if(!e)return;
+  eqEdit=i;$('equip-pre-carregado').value='';$('equip-nome-livre').value=e.nome||'';$('equip-fabricante').value=e.fabricante||'';
+  $('equip-modelo').value=e.modelo||'';$('equip-numero-serie').value=e.numeroSerie||'';$('equip-voltagem').value=e.voltagem||'';
+  const ba=document.querySelector('#secao-equipamentos-cliente [onclick="adicionarEquipamentoCliente()"]');if(ba)ba.innerHTML='<i class="fas fa-save"></i> Salvar equipamento';
+  $('equip-nome-livre').focus();nota('Edite e clique em Salvar equipamento','info');
+};
+window.adicionarEquipamentoCliente=function(){
+  const cl=cliById(clienteSelecionadoId);if(!cl){nota('Selecione um cliente primeiro!','erro');return;}
+  const fab=val('equip-fabricante').trim(),mod=val('equip-modelo').trim();
+  const nm=val('equip-nome-livre').trim()||val('equip-pre-carregado')||(fab+' '+mod).trim();
+  if(!nm){nota('Selecione ou digite o equipamento!','erro');return;}
+  if(!cl.equipamentos)cl.equipamentos=[];
+  const dados={nome:nm,fabricante:fab,modelo:mod,numeroSerie:val('equip-numero-serie').trim(),voltagem:val('equip-voltagem').trim()};
+  if(eqEdit!==null&&cl.equipamentos[eqEdit]){Object.assign(cl.equipamentos[eqEdit],dados);nota('Equipamento atualizado!');}
+  else{cl.equipamentos.push(Object.assign({data:new Date().toISOString()},dados));nota('Equipamento adicionado!');}
+  salvarClientes();limpaEquipForm();atualizarListaEquipamentosCliente();ONS.refresh();
+};
+window.removerEquipamentoCliente=function(i){
+  const cl=cliById(clienteSelecionadoId);if(!cl||!cl.equipamentos||!cl.equipamentos[i])return;
+  if(!confirm('Remover "'+cl.equipamentos[i].nome+'" deste cliente?'))return;
+  cl.equipamentos.splice(i,1);limpaEquipForm();salvarClientes();atualizarListaEquipamentosCliente();ONS.refresh();nota('Equipamento removido!');
+};
+const clAnt=window.excluirCliente;
+window.excluirCliente=function(id){clAnt(id);if(same(editId,id)){editId=null;modoForm();}ONS.refresh();};
+function filtraClientes(){
+  const q=norm(val('cli-busca')).split(/\s+/).filter(Boolean);
+  [...$('lista-clientes').children].forEach(el=>{const t=norm(el.textContent);el.style.display=q.every(w=>t.includes(w))?'':'none';});
+}
+const lcAnt=window.carregarListaClientes;
+carregarListaClientes=function(){lcAnt();filtraClientes();};
+$('cli-busca').addEventListener('input',filtraClientes);
+
+/* ================= EDITAR/SELECIONAR CLIENTE NAS OUTRAS ABAS ================= */
+addTools('os-cliente');
+addTools('laudo-select-cliente',c=>{
+  c.nome=val('laudo-cliente-nome').trim()||c.nome;c.telefone=val('laudo-cliente-telefone').trim()||c.telefone;
+  c.email=val('laudo-cliente-email').trim();c.endereco=val('laudo-cliente-endereco').trim();c.documento=val('laudo-cliente-documento').trim();
+  const i=val('laudo-select-equipamento-cliente');
+  if(i!==''&&c.equipamentos&&c.equipamentos[+i]){Object.assign(c.equipamentos[+i],{fabricante:val('laudo-fabricante').trim(),modelo:val('laudo-modelo').trim(),numeroSerie:val('laudo-serie').trim()});}
+});
+addTools('mat-cli',c=>{
+  c.nome=val('mat-nome').trim()||c.nome;c.telefone=val('mat-telefone').trim()||c.telefone;c.endereco=val('mat-endereco').trim();
+});
+addTools('et-cli');
+const lpc=window.laudoPreencherCliente;
+laudoPreencherCliente=function(){lpc();const c=cliById(val('laudo-select-cliente'));if(c&&$('laudo-cliente-documento'))$('laudo-cliente-documento').value=c.documento||'';};
+
+/* Orçamento: escolher o cliente cadastrado */
+(function(){
+  const g=$('orcamento').querySelector('.form-grid');
+  g.insertAdjacentHTML('beforebegin','<div class="form-group" style="margin-bottom:12px"><label>Cliente cadastrado</label><select id="orc-cli-pick" class="input"><option value="">— escolher ou digitar abaixo —</option></select></div>');
+  syncSelect('orc-cli-pick',c=>c.nome+' — '+(c.telefone||''));
+  $('orc-cli-pick').addEventListener('change',function(){
+    const c=cliById(this.value);if(!c)return;
+    $('orcClienteNome').value=c.nome;$('orcClienteTelefone').value=(window.orcMascaraTelefone?orcMascaraTelefone(c.telefone||''):c.telefone||'');
+    const dl=$('listaEquip');if(dl&&c.equipamentos&&c.equipamentos.length){
+      const base=[...dl.options].map(o=>o.value).filter(v=>!c.equipamentos.some(e=>e.nome===v));
+      dl.innerHTML=c.equipamentos.map(e=>'<option value="'+esc(e.nome)+'">').concat(base.map(v=>'<option value="'+esc(v)+'">')).join('');
+    }
+  });
+  addTools('orc-cli-pick',c=>{c.nome=val('orcClienteNome').trim()||c.nome;c.telefone=val('orcClienteTelefone').trim()||c.telefone;});
+})();
+
+/* ================= ABA EQUIPAMENTOS: equipamentos por cliente ================= */
+const EQT=(function(){
+  const sec=document.createElement('div');sec.className='section';sec.id='eqcli-sec';
+  sec.innerHTML='<div class="section-title"><i class="fas fa-hospital"></i> Equipamentos cadastrados por cliente</div><div class="form-group"><label>Cliente</label><select id="eqcli-sel" class="input"><option value="">— selecione um cliente —</option></select></div><div id="eqcli-lista"></div>';
+  $('equipamentos').querySelector('.panel-header').after(sec);
+  syncSelect('eqcli-sel',c=>c.nome);addTools('eqcli-sel');
+  function render(){
+    const c=cliById(val('eqcli-sel')),b=$('eqcli-lista');if(!c){b.innerHTML='<p style="font-size:.8rem;color:#777;margin-top:8px">Selecione um cliente para ver e editar os equipamentos.</p>';return;}
+    const eq=c.equipamentos||[];
+    b.innerHTML='<div class="ons-info"><b>'+esc(c.nome)+'</b><br>'+esc(c.telefone||'')+(c.endereco?' | '+esc(c.endereco):'')+'</div>'
+     +(eq.length?'<div class="table-wrap" style="margin-top:10px"><table class="tabela"><thead><tr><th>Equipamento</th><th>Fabricante</th><th>Modelo</th><th>Nº série</th><th></th></tr></thead><tbody>'
+      +eq.map((e,i)=>'<tr><td>'+esc(e.nome)+'</td><td>'+esc(e.fabricante||'-')+'</td><td>'+esc(e.modelo||'-')+'</td><td>'+esc(e.numeroSerie||'-')+'</td><td style="white-space:nowrap"><button class="btn btn-primary btn-sm" data-q="os" data-i="'+i+'" title="Abrir nova OS"><i class="fas fa-clipboard-list"></i> OS</button> <button class="btn btn-outline btn-sm" data-q="qr" data-i="'+i+'" title="Etiqueta QR"><i class="fas fa-qrcode"></i></button></td></tr>').join('')+'</tbody></table></div>'
+      :'<p style="font-size:.82rem;color:#777;margin-top:10px">Este cliente ainda não tem equipamentos. Use “Editar cadastro” para adicionar.</p>');
+  }
+  sec.addEventListener('change',e=>{if(e.target.id==='eqcli-sel')render();});
+  sec.addEventListener('click',e=>{
+    const b=e.target.closest('[data-q]');if(!b)return;const c=cliById(val('eqcli-sel')),eq=c&&c.equipamentos[+b.dataset.i];if(!eq)return;
+    const ev=()=>new Event('change',{bubbles:true});
+    if(b.dataset.q==='os'){
+      document.querySelector('[data-tela="novaos"]').click();
+      $('os-cliente').value=c.id;$('os-cliente').dispatchEvent(ev());
+      const se=$('os-equipamento-select');
+      if(se&&[...se.options].some(o=>o.value===eq.nome)){se.value=eq.nome;se.dispatchEvent(ev());}else{$('os-equipamento').style.display='block';$('os-equipamento').value=eq.nome;}
+    }else{
+      document.querySelector('[data-tela="etiquetas"]').click();
+      setTimeout(()=>{$('et-cli').value=c.id;$('et-cli').dispatchEvent(ev());$('et-eqsel').value='c:'+b.dataset.i;$('et-eqsel').dispatchEvent(ev());},60);
+    }
+  });
+  return {render};
+})();
+
+/* ================= FATURAMENTO: cliente cadastrado + materiais + valor único/discriminado ================= */
+const FAT={cli:'',os:'',eq:[],mat:[],todas:false,salvo:''};
+const matLists=()=>{try{return window.matAPI.get()||[];}catch(e){return [];}};
+const subS=s=>s.itens.reduce((a,i)=>a+(+i.q||0)*(+i.v||0),0);
+const totM=m=>m.secoes.reduce((a,s)=>a+subS(s),0);
+const dtm=d=>{try{return new Date(d+'T12:00:00').toLocaleDateString('pt-BR');}catch(e){return d||'';}};
+const matsSel=()=>{const all=matLists();return FAT.mat.map(id=>all.find(m=>same(m.id,id))).filter(Boolean);};
+function listasDoCliente(){
+  const c=cliById(FAT.cli);if(!c)return [];
+  const oss=new Set(manutencoes.filter(o=>same(o.clienteId,c.id)).map(o=>String(o.id)));
+  return matLists().filter(m=>same(m.clienteId,c.id)||(m.osId&&oss.has(String(m.osId)))||(!m.clienteId&&norm(m.nome)===norm(c.nome)));
+}
+function proxNum(){
+  const a=new Date().getFullYear(),n=faturas.filter(f=>String(f.numeroDocumento||'').startsWith('FAT-'+a+'-')).length+1;
+  return 'FAT-'+a+'-'+String(n).padStart(4,'0');
+}
+const FATUI=(function(){
+  const fp=$('faturamento'),first=fp.querySelector('.section');first.style.display='none';
+  const box=document.createElement('div');box.id='fat-novo';
+  box.innerHTML='<div class="section"><div class="section-title"><i class="fas fa-hospital"></i> 1. Cliente / Clínica</div>'
+   +'<div class="form-group"><label>Pesquisar cliente cadastrado</label><input id="fat-busca" class="input" placeholder="Digite nome, telefone ou equipamento..." autocomplete="off"></div>'
+   +'<div class="form-group" style="margin-top:10px"><label>Cliente *</label><select id="fat-cli" class="input"></select></div><div id="fat-cli-info"></div></div>'
+   +'<div id="fat-passos" style="display:none">'
+   +'<div class="section"><div class="section-title"><i class="fas fa-tools"></i> 2. Equipamentos (marque os que entram na fatura)</div><div id="fat-eq"></div></div>'
+   +'<div class="section"><div class="section-title"><i class="fas fa-clipboard-list"></i> 3. Ordem de serviço e descrição</div>'
+   +'<div class="form-group"><label>Ordem de serviço do cliente (opcional)</label><select id="fat-os" class="input"></select></div>'
+   +'<div class="form-group" style="margin-top:10px"><label>Descrição do serviço (aparece na fatura)</label><textarea id="fat-servico" rows="2" class="input" placeholder="Ex: Manutenção preventiva e instalação de bomba a vácuo"></textarea></div></div>'
+   +'<div class="section"><div class="section-title"><i class="fas fa-boxes-stacked"></i> 4. Listas de materiais e valores</div><div id="fat-mats"></div></div></div>';
+  first.after(box);
+  addTools('fat-cli');
+  /* "Como mostrar os valores" em seção própria, com nomes claros */
+  const rg=document.querySelector('input[name="forma-exibicao"]'),g=rg.closest('.form-group');
+  g.innerHTML='<div class="radio-group"><label><input type="radio" name="forma-exibicao" value="discriminado" checked> Discriminado (cada material, quantidade e valor)</label><label><input type="radio" name="forma-exibicao" value="somado"> Valor único (só o total)</label></div>';
+  const ex=document.createElement('div');ex.className='section';ex.innerHTML='<div class="section-title"><i class="fas fa-eye"></i> Como mostrar os valores na fatura</div>';ex.appendChild(g);
+  const pg=document.querySelector('.pgto-opcoes').closest('.section');pg.before(ex);
+  /* botão PDF */
+  const br=$('dados-faturamento').querySelector('.btn-row');
+  br.insertAdjacentHTML('afterbegin','<button class="btn btn-success" onclick="baixarPDFFatura()"><i class="fas fa-file-pdf"></i> Baixar PDF</button>');
+
+  const cliOK=()=>!!cliById(FAT.cli);
+  function opcoesClientes(){
+    const q=norm(val('fat-busca')).split(/\s+/).filter(Boolean),s=$('fat-cli');
+    const ls=clientes.filter(c=>{const t=norm(c.nome+' '+(c.telefone||'')+' '+(c.equipamentos||[]).map(e=>e.nome+' '+(e.modelo||'')).join(' '));return same(c.id,FAT.cli)||q.every(w=>t.includes(w));});
+    s.innerHTML='<option value="">'+(clientes.length?'— selecione o cliente —':'— nenhum cliente cadastrado —')+(q.length?' ('+ls.length+' encontrado'+(ls.length===1?'':'s')+')':'')+'</option>'+ls.map(c=>'<option value="'+c.id+'">'+esc(c.nome)+' — '+esc(c.telefone||'')+'</option>').join('');
+    s.value=FAT.cli||'';
+  }
+  function info(){
+    const c=cliById(FAT.cli),b=$('fat-cli-info');
+    $('fat-passos').style.display=c?'block':'none';$('dados-faturamento').style.display=c?'block':'none';
+    if(!c){b.innerHTML='';return;}
+    b.innerHTML='<div class="ons-info"><b>'+esc(c.nome)+'</b>'+(c.documento?' · '+esc(c.documento):'')+'<br><i class="fas fa-phone"></i> '+esc(c.telefone||'-')+(c.email?' · '+esc(c.email):'')+'<br><i class="fas fa-location-dot"></i> '+esc(c.endereco||'Endereço não informado')+'<br><i class="fas fa-tools"></i> '+((c.equipamentos||[]).length)+' equipamento(s) cadastrado(s)</div>';
+  }
+  function eqs(){
+    const c=cliById(FAT.cli),b=$('fat-eq');if(!c){b.innerHTML='';return;}
+    const e=c.equipamentos||[];
+    b.innerHTML=e.length?e.map((x,i)=>'<label class="ons-chk"><input type="checkbox" data-feq="'+i+'" '+(FAT.eq.includes(i)?'checked':'')+'><span><b>'+esc(x.nome)+'</b>'+(x.modelo?' — '+esc(x.modelo):'')+(x.numeroSerie?' · Série: '+esc(x.numeroSerie):'')+(x.fabricante?' · '+esc(x.fabricante):'')+'</span></label>').join('')
+      :'<p style="font-size:.82rem;color:#777">Este cliente ainda não tem equipamentos. Clique em “Editar cadastro” acima para adicionar — eles aparecem aqui na hora.</p>';
+  }
+  function oss(){
+    const c=cliById(FAT.cli),s=$('fat-os');if(!c){s.innerHTML='';return;}
+    const l=manutencoes.filter(o=>same(o.clienteId,c.id)).sort((a,b)=>new Date(b.data)-new Date(a.data));
+    s.innerHTML='<option value="">— Fatura avulsa (sem OS) —</option>'+l.map(o=>'<option value="'+o.id+'">OS #'+o.id+' — '+esc(o.equipamento)+' — '+new Date(o.data).toLocaleDateString('pt-BR')+'</option>').join('');
+    s.value=FAT.os||'';
+  }
+  function mats(){
+    const c=cliById(FAT.cli),b=$('fat-mats');if(!c){b.innerHTML='';return;}
+    const all=matLists();let ls=FAT.todas?all.slice():listasDoCliente();
+    FAT.mat.forEach(id=>{const m=all.find(x=>same(x.id,id));if(m&&!ls.includes(m))ls.unshift(m);});
+    let h='';
+    if(!ls.length)h+='<p style="font-size:.84rem;color:#35456e;margin-bottom:10px">Nenhuma lista de materiais encontrada para <b>'+esc(c.nome)+'</b>. Crie uma lista na aba Materiais (botão abaixo) ou marque “mostrar todas”.</p>';
+    else h+='<div class="lista" style="max-height:none;margin-bottom:10px">'+ls.map(m=>'<label class="lista-item" style="cursor:pointer;justify-content:flex-start;gap:12px"><input type="checkbox" data-fmid="'+m.id+'" style="width:20px;height:20px;flex:none" '+(FAT.mat.some(x=>same(x,m.id))?'checked':'')+'><div class="item-info"><h4>'+esc(m.numero)+' — '+esc(m.servico||'Materiais')+(m.faturaNum?' <span class="badge badge-finalizado">Faturado '+esc(m.faturaNum)+'</span>':'')+'</h4><p>'+esc(m.nome||'')+' | '+dtm(m.data)+' | '+m.secoes.length+' seção(ões) | <b>'+money(totM(m))+'</b></p></div></label>').join('')+'</div>';
+    h+='<label class="ons-chk"><input type="checkbox" id="fat-todas" '+(FAT.todas?'checked':'')+'> Mostrar também listas de outros clientes / sem cliente vinculado</label>';
+    h+='<div class="btn-row" style="margin-top:6px"><button type="button" class="btn btn-outline btn-sm" data-fm="nova"><i class="fas fa-plus"></i> Criar lista de materiais para este cliente</button>'+(matsSel().length===1?'<button type="button" class="btn btn-outline btn-sm" data-fm="editar"><i class="fas fa-pen"></i> Editar lista selecionada</button>':'')+'</div>';
+    const T=matsSel().reduce((a,m)=>a+totM(m),0);
+    if(FAT.mat.length)h+='<div class="fat-sum"><span>Total dos materiais selecionados</span><b>'+money(T)+'</b></div>';
+    b.innerHTML=h;
+  }
+  function pseudoOS(){
+    const c=cliById(FAT.cli),os=FAT.os?manutencoes.find(m=>same(m.id,FAT.os)):null;
+    osSelecionadaFatura=c?(os||{id:'',clienteId:c.id,equipamento:'',defeitos:'',solucoes:''}):null;
+  }
+  function refresh(){opcoesClientes();info();eqs();oss();mats();pseudoOS();atualizarDocumento();}
+  function escolherCliente(id,osId){
+    FAT.cli=id?String(id):'';FAT.os='';FAT.mat=[];FAT.salvo='';pecasUtilizadas=[];atualizarTabelaPecasFatura();
+    const c=cliById(FAT.cli);FAT.eq=c?(c.equipamentos||[]).map((_,i)=>i):[];
+    if(c){const n=$('num-documento');if(n)n.value=proxNum();$('fat-servico').value='';}
+    if(osId)escolherOS(osId,true);
+    refresh();
+  }
+  function escolherOS(id,semRefresh){
+    FAT.os=id?String(id):'';const os=FAT.os?manutencoes.find(m=>same(m.id,FAT.os)):null,c=cliById(FAT.cli);
+    if(os&&c){const i=(c.equipamentos||[]).findIndex(e=>e.nome===os.equipamento);if(i>=0)FAT.eq=[i];$('fat-servico').value=os.solucoes||os.defeitos||'';}
+    if(!semRefresh)refresh();
+  }
+  box.addEventListener('input',e=>{if(e.target.id==='fat-busca'){opcoesClientes();}if(e.target.id==='fat-servico')atualizarDocumento();});
+  box.addEventListener('change',e=>{
+    const t=e.target;
+    if(t.id==='fat-cli')escolherCliente(t.value);
+    else if(t.id==='fat-os')escolherOS(t.value);
+    else if(t.dataset.feq!==undefined){const i=+t.dataset.feq;FAT.eq=t.checked?[...new Set([...FAT.eq,i])].sort((a,b)=>a-b):FAT.eq.filter(x=>x!==i);atualizarDocumento();}
+    else if(t.dataset.fmid){const id=t.dataset.fmid;FAT.mat=t.checked?[...new Set([...FAT.mat.map(String),id])]:FAT.mat.filter(x=>!same(x,id));mats();atualizarDocumento();}
+    else if(t.id==='fat-todas'){FAT.todas=t.checked;mats();}
+  });
+  box.addEventListener('click',e=>{
+    const b=e.target.closest('[data-fm]');if(!b)return;
+    if(b.dataset.fm==='nova'){const c=cliById(FAT.cli);window.matNovaParaOS({clienteId:c.id,id:'',equipamento:''});}
+    else if(b.dataset.fm==='editar'){const m=matsSel()[0];if(m)window.matAbrir(m.id);}
+  });
+  $('dados-faturamento').addEventListener('change',()=>atualizarDocumento());
+  fp.querySelector('.panel-header h2').textContent='Faturamento';
+  return {refresh,escolherCliente,escolherOS,onOpen:()=>refresh()};
+})();
+
+/* integrações com Histórico e Materiais */
+ONS.faturarOS=function(id){
+  const os=manutencoes.find(m=>same(m.id,id));if(!os){nota('OS não encontrada','erro');return;}
+  FATUI.escolherCliente(os.clienteId,os.id);
+};
+ONS.faturarComLista=function(listId){
+  const m=matLists().find(x=>same(x.id,listId));if(!m)return;
+  let c=m.clienteId?cliById(m.clienteId):null;
+  if(!c)c=clientes.find(x=>norm(x.nome)===norm(m.nome));
+  document.querySelector('[data-tela="faturamento"]').click();
+  if(!c){nota('Escolha o cliente da fatura para incluir esta lista','info');FAT.todas=true;FAT.mat=[String(m.id)];FATUI.refresh();return;}
+  FATUI.escolherCliente(c.id,m.osId||'');FAT.mat=[String(m.id)];FATUI.refresh();
+  nota('Lista incluída na fatura. Confira e salve.');
+};
+window.fatMat=function(id){if(!FAT.mat.some(x=>same(x,id)))FAT.mat.push(String(id));FATUI.refresh();};
+window.carregarDadosOSFaturamento=function(){const v=val('faturamento-os-select');if(!v){return;}ONS.faturarOS(+v);};
+window.irParaFaturamentoComOS=function(id){document.querySelector('[data-tela="faturamento"]').click();ONS.faturarOS(id);};
+
+/* ----- documento da fatura ----- */
+const CSS_FT='.ft{font-family:Inter,Arial,sans-serif;max-width:720px;margin:0 auto;background:#fff;color:#1a1f2b;font-size:10pt}.ft *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+ +'.ft-top{display:flex;justify-content:space-between;gap:12px;padding:14px 20px 10px;border-bottom:2px solid #1f3a6e}.ft-m{font:700 17pt Arial,sans-serif;color:#1f3a6e;line-height:1;letter-spacing:.5px}.ft-s{font-size:8pt;color:#4a5468;margin-top:4px;line-height:1.4}.ft-n{text-align:right;font-size:9pt;color:#2b3447}.ft-n b{display:block;font-size:11pt;color:#1f3a6e;border:1px solid #9aa5ba;padding:2px 9px;margin-top:4px}'
+ +'.ft-t{background:#eef1f6;color:#1f3a6e;border-bottom:1px solid #c3cad8;padding:7px;font-weight:700;font-size:11.5pt;letter-spacing:2.5px;text-align:center}.ft-c{padding:12px 20px}'
+ +'.ft-box{border:1px solid #9aa5ba;border-radius:2px;padding:8px 11px;margin-bottom:12px}.ft-box p{margin:2px 0;font-size:9.5pt}'
+ +'.ft-st{color:#1f3a6e;border-bottom:1.5px solid #1f3a6e;padding:3px 0;font-weight:700;font-size:10pt;margin:12px 0 4px;text-transform:uppercase;letter-spacing:.6px}.ft-st small{font-weight:500;text-transform:none;color:#4a5468}'
+ +'.ft-tb{width:100%;border-collapse:collapse;margin-bottom:6px}.ft-tb th{background:#f2f4f8;color:#2b3447;border-top:1px solid #9aa5ba;border-bottom:1px solid #9aa5ba;padding:4px 7px;font-size:8.5pt;text-align:left;font-weight:700}.ft-tb td{padding:4px 7px;border-bottom:1px solid #d5dae4;font-size:9.5pt;vertical-align:top}.ft-tb .r{text-align:right}'
+ +'.ft-tb tfoot td{font-weight:700;color:#1f3a6e;border-bottom:1px solid #9aa5ba;background:#f7f8fb}'
+ +'.ft-tot{display:flex;justify-content:space-between;align-items:center;background:#eef1f6;color:#1f3a6e;border:1px solid #1f3a6e;border-radius:2px;padding:8px 14px;font-weight:700;font-size:11pt;margin:8px 0 12px}.ft-tot b{font-size:14pt}'
+ +'.ft-as{display:flex;justify-content:space-around;text-align:center;margin-top:34px;font-size:8.5pt;color:#4a5468}.ft-as div{border-top:1px solid #1a1f2b;padding-top:6px;width:200px}'
+ +'.ft-rod{text-align:center;margin-top:14px;font-size:7pt;color:#7a8499;border-top:1px dashed #cdd3df;padding-top:8px}';
+function dadosFat(){
+  const c=cliById(FAT.cli);if(!c)return null;
+  const os=FAT.os?manutencoes.find(m=>same(m.id,FAT.os)):null,ms=matsSel();
+  const tM=ms.reduce((a,m)=>a+totM(m),0),tP=calcularTotalPecas(),mo=calcularMaoObra();
+  return {c,os,eqs:FAT.eq.map(i=>(c.equipamentos||[])[i]).filter(Boolean),ms,tM,tP,mo,total:tM+tP+mo,
+    unico:(document.querySelector('input[name="forma-exibicao"]:checked')||{}).value==='somado',
+    servico:val('fat-servico').trim(),num:val('num-documento')||'FATURA',pg:getFormaPagamentoTexto(),
+    hv:parseFloat(val('valor-hora'))||0,hh:parseFloat(val('horas-trabalhadas'))||0};
+}
+function fatDoc(d){
+  const E=esc,dt=new Date().toLocaleDateString('pt-BR');
+  let h='<div class="mt"><div class="ft"><style>'+CSS_FT+'</style>'
+   +'<div class="ft-top"><div><div class="ft-m">ONS ODONTOTÉCNICA</div><div class="ft-s">Manutenção de Equipamentos Odontológicos<br>CNPJ: 66.326.736/0001-62 | (35) 9 2000-4813 | São Sebastião do Paraíso - MG</div></div><div class="ft-n">'+dt+'<b>'+E(d.num)+'</b></div></div>'
+   +'<div class="ft-t">'+(d.os?'ORDEM DE SERVIÇO / FATURA':'FATURA')+'</div><div class="ft-c">'
+   +'<div class="ft-box ft-keep"><p><b>Cliente:</b> '+E(d.c.nome)+'</p>'+(d.c.documento?'<p><b>CNPJ/CPF:</b> '+E(d.c.documento)+'</p>':'')+(d.c.telefone?'<p><b>Telefone:</b> '+E(d.c.telefone)+'</p>':'')+(d.c.email?'<p><b>E-mail:</b> '+E(d.c.email)+'</p>':'')+(d.c.endereco?'<p><b>Endereço:</b> '+E(d.c.endereco)+'</p>':'')
+   +(d.os?'<p><b>Ordem de serviço:</b> #'+E(d.os.id)+(d.os.defeitos?' — Defeito: '+E(d.os.defeitos):'')+'</p>':'')+'</div>';
+  if(d.eqs.length)h+='<div class="ft-st">Equipamentos atendidos</div><table class="ft-tb"><thead><tr><th>Equipamento</th><th>Fabricante</th><th>Modelo</th><th>Nº de série</th></tr></thead><tbody>'+d.eqs.map(e=>'<tr><td>'+E(e.nome)+'</td><td>'+E(e.fabricante||'—')+'</td><td>'+E(e.modelo||'—')+'</td><td>'+E(e.numeroSerie||'—')+'</td></tr>').join('')+'</tbody></table>';
+  if(d.unico){
+    const desc=d.servico||(d.os&&(d.os.solucoes||d.os.defeitos))||'Serviços e materiais conforme combinado';
+    const ref=d.ms.map(m=>m.numero+(m.servico?' ('+m.servico+')':'')).join('; ');
+    h+='<div class="ft-st">Serviços</div><table class="ft-tb"><thead><tr><th>Descrição</th><th class="r" style="width:130px">Valor</th></tr></thead><tbody><tr><td>'+E(desc).replace(/\n/g,'<br>')+(ref?'<br><small style="color:#4a5468">Materiais inclusos: '+E(ref)+'</small>':'')+'</td><td class="r"><b>'+money(d.total)+'</b></td></tr></tbody></table>';
+  }else{
+    if(d.servico)h+='<div class="ft-box ft-keep" style="margin-top:10px"><p><b>Serviço:</b> '+E(d.servico).replace(/\n/g,'<br>')+'</p></div>';
+    d.ms.forEach(m=>m.secoes.forEach(s=>{
+      const it=s.itens.filter(i=>i.d||+i.v);if(!it.length)return;
+      h+='<div class="ft-st">'+E(s.nome||'Materiais')+(d.ms.length>1?' <small>('+E(m.numero)+')</small>':'')+'</div><table class="ft-tb"><thead><tr><th style="width:28px">#</th><th>Descrição</th><th class="r" style="width:50px">Qtd</th><th class="r" style="width:92px">Valor unit.</th><th class="r" style="width:98px">Total</th></tr></thead><tbody>'
+       +it.map((i,n)=>'<tr><td>'+(n+1)+'</td><td>'+E(i.d)+'</td><td class="r">'+(+i.q||0)+'</td><td class="r">'+money(+i.v||0)+'</td><td class="r"><b>'+money((+i.q||0)*(+i.v||0))+'</b></td></tr>').join('')
+       +'</tbody><tfoot><tr><td colspan="4" class="r">Subtotal — '+E(s.nome||'Materiais')+'</td><td class="r">'+money(subS(s))+'</td></tr></tfoot></table>';
+    }));
+    if(pecasUtilizadas.length)h+='<div class="ft-st">Peças e itens avulsos</div><table class="ft-tb"><thead><tr><th>Descrição</th><th class="r" style="width:50px">Qtd</th><th class="r" style="width:92px">Valor unit.</th><th class="r" style="width:98px">Total</th></tr></thead><tbody>'+pecasUtilizadas.map(p=>'<tr><td>'+E(p.nome)+'</td><td class="r">'+p.quantidade+'</td><td class="r">'+money(p.valor)+'</td><td class="r"><b>'+money(p.subtotal)+'</b></td></tr>').join('')+'</tbody></table>';
+    const lin=[];if(d.tM)lin.push(['Materiais',d.tM]);if(d.tP)lin.push(['Peças e itens avulsos',d.tP]);if(d.mo>0)lin.push(['Mão de obra ('+d.hh+' h × '+money(d.hv)+')',d.mo]);
+    if(lin.length>1||d.mo>0)h+='<table class="ft-tb ft-keep" style="margin-top:10px"><tbody>'+lin.map(l=>'<tr><td>'+E(l[0])+'</td><td class="r" style="width:130px">'+money(l[1])+'</td></tr>').join('')+'</tbody></table>';
+  }
+  h+='<div class="ft-tot ft-keep"><span>TOTAL</span><b>'+money(d.total)+'</b></div>'
+   +'<div class="ft-box ft-keep"><p><b>Forma de pagamento:</b> '+E(d.pg).replace(/\n/g,'<br>')+'</p></div>'
+   +'<div class="ft-as ft-keep"><div>Assinatura do Cliente</div><div>ONS Odontotécnica</div></div>'
+   +'<div class="ft-rod">ONS Soluções e Eletrotécnica — '+new Date().getFullYear()+' — Documento gerado eletronicamente</div></div></div></div>';
+  return h;
+}
+const paginaFat=h=>'<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Fatura ONS</title><style>*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0;padding:16px;background:#fff}@page{size:A4;margin:10mm}@media print{body{padding:0}}</style></head><body>'+h+'</body></html>';
+atualizarDocumento=function(){
+  const p=$('preview-documento');if(!p)return;const d=dadosFat();p.innerHTML=d?fatDoc(d):'';
+};
+function pronta(){
+  if(!FAT.cli){nota('Selecione o cliente primeiro!','erro');return null;}
+  const d=dadosFat();if(!d.total&&!confirm('O valor total está zerado. Continuar mesmo assim?'))return null;return d;
+}
+window.imprimirDocumento=function(){const d=pronta();if(!d)return;imprimirHTMLSeguro(paginaFat(fatDoc(d)),'Fatura_'+d.num+'.pdf');};
+window.baixarPDFFatura=function(){const d=pronta();if(!d)return;nota('Gerando PDF...','info');pdfDeHTML(fatDoc(d),'Fatura_'+d.num.replace(/[^\w-]+/g,'_')+'.pdf');};
+window.enviarPorWhatsApp=function(){
+  const d=pronta();if(!d)return;const tel=digits(d.c.telefone);if(!tel){nota('Cliente sem telefone!','erro');return;}
+  let t='*ONS ODONTOTÉCNICA*\n*Fatura '+d.num+'*\nCliente: '+d.c.nome+'\n';
+  if(d.eqs.length)t+='Equipamentos: '+d.eqs.map(e=>e.nome).join(', ')+'\n';
+  if(d.servico)t+='Serviço: '+d.servico+'\n';
+  t+='\n';
+  if(!d.unico){
+    d.ms.forEach(m=>m.secoes.forEach(s=>{t+='▪ '+(s.nome||'Materiais')+': '+money(subS(s))+'\n';}));
+    if(d.tP)t+='▪ Peças e itens: '+money(d.tP)+'\n';if(d.mo>0)t+='▪ Mão de obra: '+money(d.mo)+'\n';t+='\n';
+  }
+  t+='*TOTAL: '+money(d.total)+'*\n'+d.pg;
+  window.open('https://wa.me/55'+tel.replace(/^55/,'')+'?text='+encodeURIComponent(t),'_blank');
+};
+window.salvarFatura=function(){
+  const d=pronta();if(!d)return;
+  if(FAT.salvo===d.num&&!confirm('A fatura '+d.num+' já foi salva. Salvar uma segunda cópia?'))return;
+  const ja=d.ms.filter(m=>m.faturaNum);
+  if(ja.length&&!confirm('A lista '+ja.map(m=>m.numero).join(', ')+' já foi faturada ('+ja[0].faturaNum+').\nContinuar mesmo assim?'))return;
+  const pg=(document.querySelector('input[name="pagamento-tipo"]:checked')||{}).value||'vista';
+  faturas.push({id:Date.now(),osId:d.os?d.os.id:'',clienteId:d.c.id,clienteNome:d.c.nome,equipamento:d.eqs.map(e=>e.nome).join(', ')||(d.os?d.os.equipamento:''),
+    numeroDocumento:d.num,data:new Date().toISOString(),totalPecas:d.tP,maoObra:d.mo,totalMateriais:d.tM,valorTotal:d.total,status:'EM ABERTO',formaPagamento:pg,
+    pecas:JSON.parse(JSON.stringify(pecasUtilizadas)),exibicao:d.unico?'unico':'discriminado',listasMateriais:d.ms.map(m=>m.numero),docHtml:fatDoc(d)});
+  salvarFaturas();FAT.salvo=d.num;
+  d.ms.forEach(m=>m.faturaNum=d.num);try{window.matAPI.persist();}catch(e){}
+  nota('Fatura '+d.num+' salva! Status: EM ABERTO');carregarHistoricoFaturas();atualizarDashboard();FATUI.refresh();
+};
+const irAnt=window.imprimirFaturaSalva;
+window.imprimirFaturaSalva=function(id){const f=faturas.find(x=>same(x.id,id));if(f&&f.docHtml)imprimirHTMLSeguro(paginaFat(f.docHtml),'Fatura_'+f.numeroDocumento+'.pdf');else irAnt(id);};
+window.pdfFaturaSalva=function(id){const f=faturas.find(x=>same(x.id,id));if(!f)return;if(!f.docHtml){nota('Esta fatura antiga não tem PDF guardado. Use o botão de imprimir.','info');return;}nota('Gerando PDF...','info');pdfDeHTML(f.docHtml,'Fatura_'+f.numeroDocumento.replace(/[^\w-]+/g,'_')+'.pdf');};
+const chAnt=window.carregarHistoricoFaturas;
+window.carregarHistoricoFaturas=function(){
+  chAnt.apply(this,arguments);
+  const c=$('historico-faturas');if(!c)return;const dados=[...faturas].reverse();
+  [...c.children].filter(x=>x.classList.contains('lista-item')).forEach((el,i)=>{
+    const f=dados[i],a=el.querySelector('.lista-item-actions');if(!f||!a||a.querySelector('[data-pdf]'))return;
+    a.insertAdjacentHTML('afterbegin','<button class="btn btn-success btn-sm" data-pdf="1" title="Baixar PDF" onclick="pdfFaturaSalva('+f.id+')"><i class="fas fa-file-pdf"></i></button>');
+    if(f.equipamento){const p=el.querySelector('.item-info p');if(p&&!p.dataset.eq){p.dataset.eq='1';p.insertAdjacentHTML('beforeend','<br><small>'+esc(f.equipamento)+'</small>');}}
+  });
+};
+
+/* ================= PDF SEM CORTE ================= */
+const PAGE_W_MM=198,PAGE_TOP=8,PAGE_H_MM=281,CSS_PER_MM=96/25.4;
+window.pdfDeHTML=function(html,nome){
+  const tmp=document.createElement('div');
+  tmp.style.cssText='position:fixed;left:0;top:0;width:'+PAGE_W_MM+'mm;background:#fff;z-index:-1;pointer-events:none';
+  const wrap=document.createElement('div');wrap.style.background='#fff';wrap.innerHTML=html;tmp.appendChild(wrap);document.body.appendChild(tmp);
+  const fim=()=>{if(tmp.parentNode)tmp.remove();};
+  return (document.fonts?document.fonts.ready:Promise.resolve()).then(()=>new Promise(r=>setTimeout(r,300))).then(async()=>{
+    const H=Math.max(wrap.offsetHeight,10),Wc=wrap.offsetWidth,top0=wrap.getBoundingClientRect().top;
+    const rel=el=>{const r=el.getBoundingClientRect();return {t:r.top-top0,b:r.bottom-top0};};
+    /* zonas que não devem ser partidas ao meio */
+    const zonas=[];
+    wrap.querySelectorAll('.ld-bloco,.ld-ck,.ld-ass,.mt-tot,.mt-obs,.mt-as,.mt-box,.ft-keep,.ld-top').forEach(e=>zonas.push(rel(e)));
+    wrap.querySelectorAll('.mt-st,.ft-st').forEach(t=>{const n=t.nextElementSibling;let b=rel(t).b+30;if(n&&n.tagName==='TABLE'){const rs=n.querySelectorAll('tbody tr');const r=rs[Math.min(1,rs.length-1)];if(r)b=Math.max(b,rel(r).b);}zonas.push({t:rel(t).t,b});});
+    wrap.querySelectorAll('tfoot').forEach(t=>{const tr=t.closest('table').querySelectorAll('tbody tr');const l=tr[tr.length-1];zonas.push({t:l?rel(l).t:rel(t).t,b:rel(t).b});});
+    const heads=[];wrap.querySelectorAll('table').forEach(t=>{const th=t.querySelector('thead');if(th){const r=rel(t),h2=rel(th);heads.push({tt:r.t,tb:r.b,ht:h2.t,hb:h2.b});}});
+    const scale=Math.max(1,Math.min(2,Math.sqrt(14e6/(Wc*H)),30000/H));
+    const worker=html2pdf().set({margin:[0,6,0,6],html2canvas:{scale,useCORS:true,scrollX:0,scrollY:0,backgroundColor:'#ffffff',windowWidth:Math.round(Wc),x:0,y:0},jsPDF:{unit:'mm',format:'a4',orientation:'portrait'}});
+    const canvas=await worker.from(wrap).toCanvas().get('canvas');
+    const k=canvas.height/H,cw=canvas.width,ch=canvas.height;
+    const PH=Math.floor(PAGE_H_MM*CSS_PER_MM*k);
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    const cut=(start,avail)=>{
+      let end=start+avail;if(end>=ch)return ch;
+      let e=end;
+      for(let p=0;p<5;p++){let mv=false;for(const z of zonas){const zt=z.t*k,zb=z.b*k;if(zt<e&&zb>e&&zt>start+avail*.3&&(zb-zt)<=avail*.85){e=Math.floor(zt);mv=true;}}if(!mv)break;}
+      const lo=Math.max(start+Math.floor(avail*.3),e-Math.floor(avail*.55)),n=e-lo;if(n<4)return e;
+      const d=ctx.getImageData(0,lo,cw,n).data;
+      const limpa=y=>{const o=(y-lo)*cw*4;let c=0;for(let x=0;x<cw;x++){const i=o+x*4;if(d[i]<150&&d[i+1]<150&&d[i+2]<150){if(++c>1)return false;}}return true;};
+      for(let y=e-1;y>lo+2;y--){if(limpa(y)&&limpa(y-1)&&limpa(y-2)){let g=y;while(g>lo&&limpa(g-1))g--;return Math.min(e,Math.floor((g+y)/2)+1);}}
+      return e;
+    };
+    const paginas=[];let y=0,guard=0;
+    while(y<ch&&guard++<60){
+      const hd=heads.find(h=>y>0&&h.tt*k<y&&h.tb*k>y&&h.hb*k<=y+1);
+      const hh=hd?Math.ceil((hd.hb-hd.ht)*k):0;
+      const fimY=cut(y,PH-hh);paginas.push({y0:y,y1:Math.max(fimY,y+10),hd});y=Math.max(fimY,y+10);
+    }
+    /* monta o PDF: uma imagem por página, cortada em pontos seguros */
+    const tiny=document.createElement('canvas');tiny.width=tiny.height=2;
+    const pdf=await html2pdf().set({jsPDF:{unit:'mm',format:'a4',orientation:'portrait'}}).from(tiny,'canvas').toPdf().get('pdf');
+    const mmPorPx=PAGE_W_MM/cw;
+    paginas.forEach((p,i)=>{
+      const hh=p.hd?Math.ceil((p.hd.hb-p.hd.ht)*k):0,sh=p.y1-p.y0;
+      const pc=document.createElement('canvas');pc.width=cw;pc.height=sh+hh;const g=pc.getContext('2d');
+      g.fillStyle='#fff';g.fillRect(0,0,cw,pc.height);
+      if(p.hd)g.drawImage(canvas,0,Math.floor(p.hd.ht*k),cw,hh,0,0,cw,hh);
+      g.drawImage(canvas,0,p.y0,cw,sh,0,hh,cw,sh);
+      if(i>0)pdf.addPage();
+      pdf.addImage(pc.toDataURL('image/jpeg',0.93),'JPEG',(210-PAGE_W_MM)/2,PAGE_TOP,PAGE_W_MM,pc.height*mmPorPx,undefined,'FAST');
+      if(paginas.length>1){pdf.setFontSize(8);pdf.setTextColor(120);pdf.text('Página '+(i+1)+' de '+paginas.length,105,293,{align:'center'});}
+    });
+    pdf.save(nome||'Documento-ONS.pdf');
+  }).then(()=>{fim();nota('PDF baixado!');}).catch(e=>{fim();console.error(e);nota('Não foi possível gerar o PDF','erro');});
+};
+/* impressão do navegador: não parte linhas nem repete o rodapé */
+const ipAnt=window.imprimirHTMLSeguro;
+window.imprimirHTMLSeguro=function(html,nome){
+  const css='<style>@media print{tr,.ld-bloco,.ld-ck,.ft-keep,.mt-tot,.mt-obs,.mt-as{break-inside:avoid;page-break-inside:avoid}thead{display:table-header-group}.mt-st,.ft-st{break-after:avoid;page-break-after:avoid}}</style>';
+  html=String(html).replace('</head>',css+'</head>');return ipAnt(html,nome);
+};
+
+/* ================= ATUALIZA TUDO AO ABRIR CADA ABA ================= */
+document.addEventListener('click',e=>{
+  const b=e.target.closest('.nav-btn');if(!b)return;
+  setTimeout(()=>{syncAll();EQT.render();if(b.dataset.tela==='faturamento')FATUI.onOpen();},40);
+},true);
+syncAll();EQT.render();FATUI.refresh();modoForm();
+})();
+
 </script>
 </body>
 </html>
