@@ -1,6 +1,6 @@
 /* Service worker - ONS OdontoTécnica
    Para forçar a atualização do app em todos os celulares, mude o nome da VERSAO. */
-const VERSAO = 'ons-v7-2026-12';
+const VERSAO = 'ons-v8-2026-12';
 const NUCLEO = ['./', './index.html', './ficha.html', './manifest.json', './icon-192x192.png', './icon-512x512.png', './icon-180x180.png', './icon-maskable-192x192.png', './icon-maskable-512x512.png'];
 /* Bibliotecas externas guardadas na instalação, para o app abrir também sem internet */
 const EXTERNOS = [

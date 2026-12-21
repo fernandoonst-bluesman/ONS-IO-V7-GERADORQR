@@ -1377,8 +1377,8 @@ select.input { cursor: pointer; }
 
 <script>
 /* ==================== CONFIG ==================== */
-const SUPABASE_URL = 'https://vckyxwonbpkdeqeoswxc.supabase.co';
-const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZja3l4d29uYnBrZGVxZW9zd3hjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYwMTY5NjMsImV4cCI6MjA5MTU5Mjk2M30.b5ni_vnIETHVuOs5Cy4982UUBq9Icm-Zc12W1FwQyvI';
+const SUPABASE_URL = 'https://lgwjecljltwfnaxwevdy.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_00mrhy7huQS2UcwkpZDUeg_-3ln_5C5';
 const supabaseClient = (window.supabase && window.supabase.createClient) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 let clientes = [], manutencoes = [], osClientes = [], faturas = [];
@@ -4012,6 +4012,7 @@ async function sincronizar(){
   }catch(e){
     erroMsg=(e&&e.message)||String(e);
     if(/relation .* does not exist|schema cache|PGRST205|42P01/i.test(erroMsg))erroMsg='A tabela da nuvem ainda não foi criada. Rode o arquivo supabase_setup.sql no Supabase.';
+    else if(/failed to fetch|networkerror|load failed/i.test(erroMsg))erroMsg='Não consegui falar com o Supabase. Confira a internet, se o projeto não está pausado e se o endereço do projeto no app é o mesmo do painel.';
     else if(/JWT|expired|401|Invalid/i.test(erroMsg))erroMsg='Sessão expirada. Saia e entre de novo na aba Segurança.';
     console.warn('sync',e);
   }finally{ocupado=false;pintar();if(denovo){denovo=false;agenda(500);}}
@@ -4033,7 +4034,9 @@ async function entrar(){
     if(error)throw error;
     sessao=data.session;$('sync-senha').value='';mostrarNotificacao('Conectado à nuvem!');pintar();sincronizar();
   }catch(e){
-    const m=String(e.message||e);mostrarNotificacao(/Invalid login/i.test(m)?'E-mail ou senha incorretos':'Não foi possível entrar: '+m,'erro');
+    const m=String(e.message||e);
+    if(/fetch|network|load failed/i.test(m)){erroMsg='Não consegui falar com o Supabase. Confira a internet, se o projeto não está pausado e se o endereço do projeto no app é o mesmo do painel (Project Settings > API).';pintar();mostrarNotificacao('Sem conexão com o Supabase (veja a mensagem na tela)','erro');}
+    else mostrarNotificacao(/Invalid login/i.test(m)?'E-mail ou senha incorretos':'Não foi possível entrar: '+m,'erro');
   }finally{$('sync-btn-entrar').disabled=false;}
 }
 async function sair(){
