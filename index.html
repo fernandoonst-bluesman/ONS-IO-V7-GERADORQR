@@ -1379,7 +1379,7 @@ select.input { cursor: pointer; }
 /* ==================== CONFIG ==================== */
 const SUPABASE_URL = 'https://vckyxwonbpkdeqeoswxc.supabase.co';
 const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZja3l4d29uYnBrZGVxZW9zd3hjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYwMTY5NjMsImV4cCI6MjA5MTU5Mjk2M30.b5ni_vnIETHVuOs5Cy4982UUBq9Icm-Zc12W1FwQyvI';
-const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabaseClient = (window.supabase && window.supabase.createClient) ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
 
 let clientes = [], manutencoes = [], osClientes = [], faturas = [];
 let equipamentosLista = ['Cadeira Odontológica','Compressor','Autoclave','Raio-X','Caneta Alta Rotação','Ultrassom','Fotopolimerizadora','Motor Elétrico','Bomba de Vácuo','Sistema Hidrossanitário'];
@@ -3840,6 +3840,262 @@ document.addEventListener('click',e=>{
   setTimeout(()=>{syncAll();EQT.render();if(b.dataset.tela==='faturamento')FATUI.onOpen();},40);
 },true);
 syncAll();EQT.render();FATUI.refresh();modoForm();
+})();
+
+</script>
+<script>
+/* ===== ONS: sincronização com a nuvem (Supabase), aviso de backup, status e atualização do app ===== */
+(function(){
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const SB=(typeof supabaseClient!=='undefined')?supabaseClient:null;
+const TABELA='ons_registros';
+/* o que vai para a nuvem: listas com "id" viram uma linha por item; o resto vai inteiro */
+const CHAVES=['ons_clientes','ons_manutencoes','ons_faturas','ons_materiais','ons_laudos_template','ons_etiquetas','ons_etiquetas_equip','ons_checklists_custom','ons_logo'];
+const rawGet=Storage.prototype.getItem,rawSet=Storage.prototype.setItem,rawDel=Storage.prototype.removeItem;
+const get=k=>rawGet.call(localStorage,k),set=(k,v)=>rawSet.call(localStorage,k,v),del=k=>rawDel.call(localStorage,k);
+
+/* ---------- utilidades ---------- */
+function canon(v){
+  if(Array.isArray(v))return '['+v.map(canon).join(',')+']';
+  if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}';
+  return JSON.stringify(v===undefined?null:v);
+}
+function hash(s){let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return (h>>>0).toString(36)+':'+s.length;}
+const hItem=o=>hash(canon(o));
+function lerLista(raw){
+  if(raw===null)return {modo:'itens',arr:[]};
+  try{const a=JSON.parse(raw);if(Array.isArray(a)&&a.every(x=>x&&typeof x==='object'&&!Array.isArray(x)&&x.id!==undefined&&x.id!==null))return {modo:'itens',arr:a};}catch(e){}
+  return {modo:'doc'};
+}
+let meta={shadow:{},cursor:'',disp:'',ultimo:''};
+try{meta=Object.assign(meta,JSON.parse(get('onssync_meta')||'{}'));}catch(e){}
+if(!meta.disp)meta.disp='d'+Math.random().toString(36).slice(2,10);
+const salvaMeta=()=>{try{set('onssync_meta',JSON.stringify(meta));}catch(e){}};
+salvaMeta();
+
+/* ---------- estado e interface ---------- */
+let sessao=null,ocupado=false,denovo=false,aplicando=false,mudouPelaNuvem=false,erroMsg='',pendente=false,temporizador=null,interagiu=false,aberturaEm=Date.now();
+addEventListener('pointerdown',()=>interagiu=true,true);addEventListener('keydown',()=>interagiu=true,true);
+const fmt=iso=>{try{return new Date(iso).toLocaleString('pt-BR');}catch(e){return '';}};
+function estado(){
+  if(!SB)return ['off','Sem biblioteca da nuvem','A biblioteca do Supabase não carregou. Conecte à internet e reabra o app.'];
+  if(!sessao)return ['semlogin','Nuvem desligada','Faça login (aba Segurança) para guardar seus dados na nuvem.'];
+  if(!navigator.onLine)return ['offline','Sem internet','Seus dados estão salvos no aparelho e serão enviados quando a internet voltar.'];
+  if(ocupado)return ['sinc','Sincronizando...',''];
+  if(erroMsg)return ['erro','Erro na nuvem',erroMsg];
+  if(pendente)return ['pend','Alterações a enviar','Há mudanças neste aparelho que ainda não foram para a nuvem.'];
+  return ['ok','Sincronizado',meta.ultimo?'Última sincronização: '+fmt(meta.ultimo):'Tudo em dia.'];
+}
+const COR={ok:'#1a9e5c',sinc:'#2d5be3',pend:'#c98d00',offline:'#888',semlogin:'#888',erro:'#d63b3b',off:'#d63b3b'};
+const ICO={ok:'fa-cloud-arrow-up',sinc:'fa-rotate fa-spin',pend:'fa-cloud-arrow-up',offline:'fa-wifi',semlogin:'fa-cloud',erro:'fa-triangle-exclamation',off:'fa-triangle-exclamation'};
+function pintar(){
+  const [k,t,d]=estado();
+  const b=$('bNuvem');if(b){b.title=t+(d?' — '+d:'');b.innerHTML='<i class="fas '+ICO[k]+'" style="color:'+(k==='ok'?'#7dffb0':k==='erro'||k==='off'?'#ff9b9b':'var(--ouro)')+'"></i>';}
+  const e=$('sync-estado');
+  if(e)e.innerHTML='<div style="display:flex;align-items:center;gap:10px"><span style="width:12px;height:12px;border-radius:50%;background:'+COR[k]+';flex:none"></span><b style="color:'+COR[k]+'">'+esc(t)+'</b></div><div style="font-size:.8rem;color:#4a5568;margin-top:4px">'+esc(d)+'</div>';
+  const lg=$('sync-logado'),lo=$('sync-login');
+  if(lg&&lo){lg.style.display=sessao?'block':'none';lo.style.display=sessao?'none':'block';
+    if(sessao)$('sync-user').textContent=(sessao.user&&sessao.user.email)||'';}
+  const old=$('status-conexao');if(old){old.textContent=t;old.style.color=COR[k];}
+  const dot=$('status-dot');if(dot)dot.style.background=COR[k];
+}
+function aviso(texto,botao,acao){
+  let b=$('onsAviso');if(!b){b=document.createElement('div');b.id='onsAviso';
+    b.style.cssText='position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom,0px));z-index:1500;background:#0a246a;color:#fff;border:2px solid var(--ouro);border-radius:10px;padding:10px 14px;display:flex;gap:12px;align-items:center;justify-content:space-between;font-size:.85rem;box-shadow:0 6px 24px rgba(0,0,0,.3)';
+    document.body.appendChild(b);}
+  b.innerHTML='<span>'+esc(texto)+'</span><span style="display:flex;gap:8px"><button class="btn btn-gold btn-sm" id="onsAvisoOk">'+esc(botao)+'</button><button class="btn btn-outline btn-sm" id="onsAvisoX" style="background:#fff">Depois</button></span>';
+  $('onsAvisoOk').onclick=()=>{b.remove();acao();};$('onsAvisoX').onclick=()=>b.remove();
+}
+
+/* ---------- empurrar (aparelho -> nuvem) ---------- */
+async function empurrar(){
+  const novos=[],apagar=[];let totalSombra=0,totalApagar=0;
+  const linhas=[],commit=[];
+  for(const k of CHAVES){
+    const raw=get(k),sh=meta.shadow[k]||(meta.shadow[k]={});
+    const L=lerLista(raw);
+    if(L.modo==='itens'){
+      const ids=new Set();
+      for(const it of L.arr){
+        const id=String(it.id);ids.add(id);const h=hItem(it);
+        if(sh[id]!==h){linhas.push({colecao:k,item_id:id,dados:it,excluido:false});commit.push([k,id,h]);}
+      }
+      for(const id of Object.keys(sh)){
+        totalSombra++;
+        if(!ids.has(id)){linhas.push({colecao:k,item_id:id,dados:null,excluido:true});commit.push([k,id,null]);totalApagar++;}
+      }
+    }else{
+      const h=raw===null?null:hash(raw);
+      if((sh._doc||null)!==h){
+        linhas.push({colecao:k,item_id:'_doc',dados:raw===null?null:{v:raw},excluido:raw===null});commit.push([k,'_doc',h]);
+      }
+    }
+  }
+  if(!linhas.length)return 0;
+  if(totalApagar>=5&&totalApagar>totalSombra*0.5){
+    if(!confirm('Este aparelho está prestes a APAGAR '+totalApagar+' registros da nuvem (de '+totalSombra+').\n\nIsso costuma acontecer quando os dados do aparelho foram limpos.\n\nOK = apagar também na nuvem.\nCancelar = recuperar da nuvem para este aparelho.')){
+      for(const k of CHAVES){const sh=meta.shadow[k]||{};for(const id of Object.keys(sh)){const has=get(k)&&lerLista(get(k)).arr&&lerLista(get(k)).arr.some(x=>String(x.id)===id);if(!has)delete sh[id];}}
+      meta.cursor='';salvaMeta();denovo=true;return 0;
+    }
+  }
+  const uid=sessao.user.id;let n=0;
+  for(let i=0;i<linhas.length;i+=40){
+    const lote=linhas.slice(i,i+40).map(l=>Object.assign({user_id:uid,dispositivo:meta.disp},l));
+    const {error}=await SB.from(TABELA).upsert(lote,{onConflict:'user_id,colecao,item_id'});
+    if(error)throw error;
+    commit.slice(i,i+40).forEach(([k,id,h])=>{const sh=meta.shadow[k]||(meta.shadow[k]={});if(h===null)delete sh[id];else sh[id]=h;});
+    salvaMeta();n+=lote.length;
+  }
+  return n;
+}
+
+/* ---------- puxar (nuvem -> aparelho) ---------- */
+async function puxar(){
+  const desde=meta.cursor?new Date(Date.parse(meta.cursor)-120000).toISOString():'1970-01-01T00:00:00+00:00';
+  const todas=[];let de=0;
+  for(;;){
+    const {data,error}=await SB.from(TABELA).select('colecao,item_id,dados,excluido,dispositivo,atualizado_em').gt('atualizado_em',desde).order('atualizado_em',{ascending:true}).range(de,de+999);
+    if(error)throw error;todas.push(...(data||[]));
+    if(!data||data.length<1000)break;de+=1000;
+  }
+  if(!todas.length)return 0;
+  let mudou=0,maxT=meta.cursor;
+  const porCol={};todas.forEach(r=>{if(CHAVES.includes(r.colecao))(porCol[r.colecao]=porCol[r.colecao]||[]).push(r);
+    if(!maxT||Date.parse(r.atualizado_em)>Date.parse(maxT))maxT=r.atualizado_em;});
+  aplicando=true;
+  try{
+    for(const k of Object.keys(porCol)){
+      const sh=meta.shadow[k]||(meta.shadow[k]={});
+      const raw=get(k),L=lerLista(raw);
+      const linhasDoc=porCol[k].filter(r=>r.item_id==='_doc'),linhasIt=porCol[k].filter(r=>r.item_id!=='_doc');
+      if(linhasIt.length&&L.modo==='itens'){
+        const mapa=new Map(L.arr.map(x=>[String(x.id),x]));let alterou=false;
+        for(const r of linhasIt){
+          const id=r.item_id,loc=mapa.get(id),hl=loc?hItem(loc):null,hr=r.excluido||!r.dados?null:hItem(r.dados);
+          if(hl===hr){if(hr===null)delete sh[id];else sh[id]=hr;continue;}
+          const localMudou=(hl!==(sh[id]||null));
+          if(localMudou)continue; /* alteração local ainda não enviada: vale a do aparelho */
+          if(hr===null){mapa.delete(id);delete sh[id];}else{mapa.set(id,r.dados);sh[id]=hr;}
+          alterou=true;mudou++;
+        }
+        if(alterou)set(k,JSON.stringify([...mapa.values()]));
+      }
+      for(const r of linhasDoc){
+        const hl=raw===null?null:hash(raw),hr=r.excluido||!r.dados||typeof r.dados.v!=='string'?null:hash(r.dados.v);
+        if(hl===hr){if(hr===null)delete sh._doc;else sh._doc=hr;continue;}
+        if(hl!==(sh._doc||null))continue;
+        if(hr===null){del(k);delete sh._doc;}else{set(k,r.dados.v);sh._doc=hr;}
+        mudou++;
+      }
+    }
+  }finally{aplicando=false;}
+  meta.cursor=maxT||meta.cursor;salvaMeta();
+  return mudou;
+}
+
+/* ---------- ciclo de sincronização ---------- */
+async function sincronizar(){
+  if(!SB||!sessao||ocupado)return;
+  if(!navigator.onLine){pintar();return;}
+  ocupado=true;erroMsg='';pintar();
+  try{
+    const recebidos=await puxar();
+    await empurrar();
+    meta.ultimo=new Date().toISOString();pendente=false;salvaMeta();
+    if(recebidos){
+      mudouPelaNuvem=true;
+      const jaRecarregou=Number(sessionStorage.getItem('onssync_rl')||0);
+      if(!interagiu&&Date.now()-aberturaEm<15000&&Date.now()-jaRecarregou>60000){sessionStorage.setItem('onssync_rl',String(Date.now()));location.reload();return;}
+      aviso('Seus dados foram atualizados pela nuvem ('+recebidos+' mudança'+(recebidos>1?'s':'')+').','Atualizar agora',()=>location.reload());
+    }
+  }catch(e){
+    erroMsg=(e&&e.message)||String(e);
+    if(/relation .* does not exist|schema cache|PGRST205|42P01/i.test(erroMsg))erroMsg='A tabela da nuvem ainda não foi criada. Rode o arquivo supabase_setup.sql no Supabase.';
+    else if(/JWT|expired|401|Invalid/i.test(erroMsg))erroMsg='Sessão expirada. Saia e entre de novo na aba Segurança.';
+    console.warn('sync',e);
+  }finally{ocupado=false;pintar();if(denovo){denovo=false;agenda(500);}}
+}
+function agenda(ms){clearTimeout(temporizador);temporizador=setTimeout(sincronizar,ms==null?3000:ms);}
+Storage.prototype.setItem=function(k,v){const r=rawSet.call(this,k,v);if(this===localStorage&&!aplicando&&CHAVES.includes(k)){pendente=true;pintar();if(sessao)agenda();}return r;};
+Storage.prototype.removeItem=function(k){const r=rawDel.call(this,k);if(this===localStorage&&!aplicando&&CHAVES.includes(k)){pendente=true;pintar();if(sessao)agenda();}return r;};
+addEventListener('online',()=>{pintar();agenda(500);});addEventListener('offline',pintar);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')agenda(400);});
+setInterval(()=>{if(document.visibilityState==='visible')sincronizar();},60000);
+
+/* ---------- login ---------- */
+async function entrar(){
+  const email=($('sync-email').value||'').trim(),senha=$('sync-senha').value||'';
+  if(!email||!senha){mostrarNotificacao('Informe e-mail e senha','erro');return;}
+  $('sync-btn-entrar').disabled=true;
+  try{
+    const {data,error}=await SB.auth.signInWithPassword({email,password:senha});
+    if(error)throw error;
+    sessao=data.session;$('sync-senha').value='';mostrarNotificacao('Conectado à nuvem!');pintar();sincronizar();
+  }catch(e){
+    const m=String(e.message||e);mostrarNotificacao(/Invalid login/i.test(m)?'E-mail ou senha incorretos':'Não foi possível entrar: '+m,'erro');
+  }finally{$('sync-btn-entrar').disabled=false;}
+}
+async function sair(){
+  if(!confirm('Sair da nuvem neste aparelho? Seus dados continuam guardados no aparelho.'))return;
+  try{await SB.auth.signOut();}catch(e){}
+  sessao=null;pintar();mostrarNotificacao('Você saiu da nuvem','info');
+}
+
+/* ---------- painel Segurança & Status ---------- */
+(function montaPainel(){
+  const pn=$('seguranca');if(!pn)return;
+  const primeiro=pn.querySelector('.section');if(primeiro)primeiro.style.display='none';
+  const sec=document.createElement('div');sec.className='section';sec.id='sync-sec';
+  sec.innerHTML='<div class="section-title"><i class="fas fa-cloud"></i> Nuvem (Supabase)</div><div id="sync-estado"></div>'
+   +'<div id="sync-login" style="margin-top:12px"><p style="font-size:.82rem;color:#4a5568;margin-bottom:10px">Entre com o e-mail e a senha criados no Supabase para guardar clientes, OS, faturas, laudos e materiais na nuvem e usar os mesmos dados no celular e no computador.</p>'
+   +'<div class="form-grid" style="max-width:520px"><div class="form-group"><label>E-mail</label><input id="sync-email" type="email" class="input" autocomplete="username"></div><div class="form-group"><label>Senha</label><input id="sync-senha" type="password" class="input" autocomplete="current-password"></div></div>'
+   +'<div class="btn-row" style="margin-top:10px"><button class="btn btn-primary" id="sync-btn-entrar"><i class="fas fa-right-to-bracket"></i> Entrar na nuvem</button></div></div>'
+   +'<div id="sync-logado" style="margin-top:12px;display:none"><p style="font-size:.85rem">Conectado como <b id="sync-user"></b></p>'
+   +'<div class="btn-row" style="margin-top:10px"><button class="btn btn-primary" id="sync-btn-agora"><i class="fas fa-rotate"></i> Sincronizar agora</button><button class="btn btn-outline" id="sync-btn-tudo" title="Reenvia e baixa tudo de novo"><i class="fas fa-arrows-rotate"></i> Refazer sincronização completa</button><button class="btn btn-danger" id="sync-btn-sair"><i class="fas fa-right-from-bracket"></i> Sair</button></div></div>'
+   +'<div class="ons-info" id="sync-backup" style="margin-top:14px"></div>';
+  (primeiro||pn.querySelector('.panel-header')).insertAdjacentElement(primeiro?'beforebegin':'afterend',sec);
+  $('sync-btn-entrar').onclick=entrar;$('sync-senha').addEventListener('keydown',e=>{if(e.key==='Enter')entrar();});
+  $('sync-btn-agora').onclick=()=>{erroMsg='';sincronizar();};
+  $('sync-btn-sair').onclick=sair;
+  $('sync-btn-tudo').onclick=()=>{if(!confirm('Refazer a sincronização completa? Os dados deste aparelho e da nuvem serão unidos (nada é apagado).'))return;meta.shadow={};meta.cursor='';salvaMeta();erroMsg='';sincronizar();};
+})();
+function pintaBackup(){
+  const e=$('sync-backup');if(!e)return;const u=get('onssync_backup');
+  const dias=u?Math.floor((Date.now()-Date.parse(u))/864e5):null;
+  e.innerHTML='<b><i class="fas fa-download"></i> Backup em arquivo</b><br>'+(u?'Último backup baixado: '+new Date(u).toLocaleDateString('pt-BR')+' (há '+dias+' dia'+(dias===1?'':'s')+').':'Nenhum backup baixado neste aparelho ainda.')+'<br><small>O botão de download no topo da tela salva todos os dados em um arquivo. Guarde-o fora do celular (e-mail, Drive).</small>';
+}
+const bb=$('bBackup');if(bb)bb.addEventListener('click',()=>{set('onssync_backup',new Date().toISOString());pintaBackup();});
+const fr=$('fRest');if(fr)fr.addEventListener('change',e=>{if(e.target.files&&e.target.files[0]){meta.shadow={};meta.cursor='';salvaMeta();}},true);
+document.querySelector('[data-tela="seguranca"]')?.addEventListener('click',()=>{pintaBackup();pintar();});
+
+/* ---------- botão de status no topo ---------- */
+(function(){
+  const bar=document.querySelector('.topbar-actions');if(!bar)return;
+  bar.insertAdjacentHTML('afterbegin','<button class="btn-topbar" id="bNuvem" title="Nuvem"><i class="fas fa-cloud"></i></button>');
+  $('bNuvem').onclick=()=>{document.querySelector('[data-tela="seguranca"]').click();};
+})();
+
+/* ---------- app: dados persistentes, nova versão, lembrete de backup ---------- */
+try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}
+if('serviceWorker' in navigator&&navigator.serviceWorker.controller){
+  navigator.serviceWorker.addEventListener('controllerchange',()=>aviso('Uma nova versão do app foi instalada.','Atualizar',()=>location.reload()));
+}
+setTimeout(()=>{
+  const u=get('onssync_backup'),dias=u?Math.floor((Date.now()-Date.parse(u))/864e5):999;
+  const hoje=new Date().toISOString().slice(0,10);
+  if(dias>=7&&get('onssync_lembrou')!==hoje&&!sessao){set('onssync_lembrou',hoje);aviso(u?'Faz '+dias+' dias que você não baixa um backup.':'Você ainda não baixou nenhum backup dos seus dados.','Baixar backup',()=>{const b=$('bBackup');if(b)b.click();});}
+},6000);
+
+/* ---------- início ---------- */
+(async function(){
+  pintar();pintaBackup();
+  if(!SB)return;
+  try{const {data}=await SB.auth.getSession();sessao=data&&data.session;}catch(e){}
+  try{SB.auth.onAuthStateChange((ev,s)=>{sessao=s;pintar();if(s)agenda(500);});}catch(e){}
+  pintar();if(sessao)sincronizar();
+})();
+window.ONSSYNC={sincronizar,estado,meta:()=>meta};
 })();
 
 </script>
